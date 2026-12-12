@@ -1,0 +1,253 @@
+package com.siva.amritatimetable.data
+
+import com.siva.amritatimetable.core.AcademicCalendar
+import com.siva.amritatimetable.core.AmritaSlots
+import com.siva.amritatimetable.core.CalendarDay
+import com.siva.amritatimetable.core.CalendarEvent
+import com.siva.amritatimetable.core.EventSource
+import com.siva.amritatimetable.core.EventType
+import com.siva.amritatimetable.core.Entry
+import com.siva.amritatimetable.core.ReminderItem
+import com.siva.amritatimetable.core.SharedTimetable
+import com.siva.amritatimetable.core.Timetable
+import com.siva.amritatimetable.core.courseInUse
+import com.siva.amritatimetable.core.encodeShareCode
+import com.siva.amritatimetable.core.validateCourse
+import com.siva.amritatimetable.core.MAX_EVENT_TYPES
+import com.siva.amritatimetable.core.validateEvent
+import com.siva.amritatimetable.core.validateEventTypeName
+import com.siva.amritatimetable.core.validateReminder
+import androidx.room.withTransaction
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+
+/** The one place the screens talk to. It hides the database details. */
+class TimetableRepository(private val db: AppDatabase) {
+
+    fun observeTimetable(): Flow<Timetable> =
+        db.timetableDao().observeEntries()
+            .map { Timetable(AmritaSlots.default, it.toCoreEntries()) }
+
+    fun observeCalendar(): Flow<Map<LocalDate, CalendarDay>> =
+        db.calendarDao().observeAll().map { it.toCalendarMap() }
+
+    /** Events with their type filled in, so renaming or recolouring a type shows up everywhere. */
+    fun observeEvents(): Flow<List<CalendarEvent>> =
+        combine(db.calendarEventDao().observeAll(), db.eventTypeDao().observeAll()) { rows, types ->
+            rows.toCoreEvents(types.toTypeMap())
+        }
+
+    /** Every event type, built-in ones first. The built-in four are always present. */
+    fun observeEventTypes(): Flow<List<EventType>> =
+        db.eventTypeDao().observeAll().map { rows ->
+            val saved = rows.map { it.toCore() }
+            (saved + EventType.defaults.filter { d -> saved.none { it.id == d.id } })
+                .sortedWith(compareBy({ it.sortOrder }, { it.name.lowercase() }))
+        }
+
+    /** course code -> readable name */
+    fun observeCourseNames(): Flow<Map<String, String>> =
+        db.courseDao().observeAll().map { rows -> rows.associate { it.code to it.displayName } }
+
+    /** course code -> reminder texts (used by the notification) */
+    fun observeReminders(): Flow<Map<String, List<String>>> =
+        db.reminderDao().observeAll().map { rows -> rows.groupBy({ it.courseCode }, { it.text }) }
+
+    /** course code -> reminders with their ids (used by the screens, so one can be removed) */
+    fun observeReminderItems(): Flow<Map<String, List<ReminderItem>>> =
+        db.reminderDao().observeAll().map { rows ->
+            rows.groupBy({ it.courseCode }, { ReminderItem(it.id, it.courseCode, it.text) })
+        }
+
+    // ---- reminders -----------------------------------------------------------
+
+    /** Returns null when saved, otherwise the reason it was refused. */
+    suspend fun addReminder(courseCode: String, text: String): String? {
+        val existing = db.reminderDao().forCourse(courseCode).map { it.text }
+        val problem = validateReminder(text, existing)
+        if (problem != null) return problem
+        db.reminderDao().insert(ReminderEntity(courseCode = courseCode, text = text.trim()))
+        return null
+    }
+
+    suspend fun removeReminder(id: Long) {
+        db.reminderDao().deleteById(id)
+    }
+
+    // ---- courses -------------------------------------------------------------
+
+    /**
+     * Saves a course (new, or a new name for an existing code).
+     * Returns null when saved, otherwise the reason it was refused.
+     */
+    suspend fun saveCourse(code: String, name: String, isNew: Boolean): String? {
+        val existingCodes = db.courseDao().getAll().map { it.code }
+        val problem = validateCourse(code, name, existingCodes, editingCode = if (isNew) null else code)
+        if (problem != null) return problem
+        db.courseDao().upsert(CourseEntity(code.trim(), name.trim()))
+        return null
+    }
+
+    /**
+     * Deletes a course and its reminders, unless a timetable slot still uses it.
+     * Returns null when deleted, otherwise the reason it was refused.
+     */
+    suspend fun deleteCourse(code: String): String? {
+        val entries = db.timetableDao().getEntries().toCoreEntries()
+        if (courseInUse(code, entries)) return "This course is used in the timetable. Remove its classes first."
+        db.reminderDao().deleteForCourse(code)
+        db.courseDao().delete(code)
+        return null
+    }
+
+    // ---- important dates -----------------------------------------------------
+
+    /** Returns null when saved, otherwise the reason it was refused. */
+    suspend fun addEvent(date: LocalDate, type: EventType, text: String): String? {
+        val problem = validateEvent(text)
+        if (problem != null) return problem
+        val event = CalendarEvent(0, date, type, text.trim(), EventSource.USER)
+        db.calendarEventDao().insert(event.toEntity())
+        return null
+    }
+
+    suspend fun removeEvent(id: Long) {
+        db.calendarEventDao().deleteById(id)
+    }
+
+    // ---- event types -----------------------------------------------------------
+
+    /**
+     * Saves a new type, or changes the name and colour of an existing one (found by its id).
+     * Returns null when saved, otherwise the reason it was refused.
+     */
+    suspend fun saveEventType(type: EventType): String? {
+        val all = db.eventTypeDao().getAll().map { it.toCore() }
+        val existing = all.firstOrNull { it.id == type.id }
+        val problem = validateEventTypeName(type.name, all, type.id)
+        if (problem != null) return problem
+        if (existing == null && all.size >= MAX_EVENT_TYPES) return "At most $MAX_EVENT_TYPES types"
+        val order = existing?.sortOrder
+            ?: EventType.defaultsById[type.id]?.sortOrder
+            ?: ((all.maxOfOrNull { it.sortOrder } ?: 0) + 1)
+        db.eventTypeDao().upsert(type.copy(name = type.name.trim(), sortOrder = order).toEntity())
+        return null
+    }
+
+    /** Built-in types cannot be deleted. Events of a deleted type are kept and become notes. */
+    suspend fun removeEventType(id: String): String? {
+        if (EventType.isBuiltIn(id)) return "Built-in types can't be deleted"
+        db.withTransaction {
+            db.calendarEventDao().moveToNote(id)
+            db.eventTypeDao().delete(id)
+        }
+        return null
+    }
+
+    // ---- timetable and calendar ----------------------------------------------
+
+    /** Saves the whole edited timetable in one step. */
+    suspend fun saveTimetable(entries: List<Entry>) {
+        db.timetableDao().replaceAll(entries.map { it.toEntity() })
+    }
+
+    /** Saves one calendar date. Passing null removes the date from the calendar. */
+    suspend fun saveCalendarDay(date: LocalDate, day: CalendarDay?) {
+        if (day == null) {
+            db.calendarDao().delete(date.toString())
+        } else {
+            db.calendarDao().upsert(day.toEntity())
+        }
+    }
+
+    // ---- built-in academic calendar --------------------------------------------
+
+    /**
+     * Saves the built-in academic calendar: its holidays and timetable swaps, and its events
+     * (which replace any events loaded from an earlier copy). Dates the student set themselves
+     * that the calendar does not mention are kept. Their own events are never touched.
+     */
+    suspend fun loadAcademicCalendar() {
+        db.withTransaction {
+            db.calendarDao().upsertAll(AcademicCalendar.days.map { it.toEntity() })
+            db.calendarEventDao().deleteImported()
+            db.calendarEventDao().insertAll(AcademicCalendar.events.map { it.toEntity() })
+        }
+    }
+
+    // ---- sharing ---------------------------------------------------------------
+
+    /**
+     * The share code for the saved timetable and calendar, or null when there is nothing to share yet.
+     * The calendar part is only what the student added or changed: their own events, and the dates
+     * that differ from the built-in academic calendar (everyone already has that one).
+     */
+    suspend fun createShareCode(): String? {
+        val entries = db.timetableDao().getEntries().toCoreEntries()
+        if (entries.isEmpty()) return null
+        val names = db.courseDao().getAll().associate { it.code to it.displayName }
+
+        val builtIn = AcademicCalendar.days.associateBy { it.date }
+        val changedDays = db.calendarDao().getAll().toCalendarMap().values.filter { day ->
+            val original = builtIn[day.date]
+            original == null || original.dayOrder != day.dayOrder || original.holidayName != day.holidayName
+        }
+        val types = db.eventTypeDao().getAll().toTypeMap()
+        val myEvents = db.calendarEventDao().getAll().toCoreEvents(types)
+            .filter { it.source == EventSource.USER }
+        return encodeShareCode(entries, names, changedDays, myEvents)
+    }
+
+    /**
+     * Replaces the timetable with a shared one and saves its course names, in one step.
+     * Names from the code win over names already saved for the same code. Reminders are left alone.
+     *
+     * With `includeCalendar`, the sender's calendar is added too: their changed dates replace the
+     * same dates here, their event types are added (or matched by name to ones already here), and
+     * their events are added next to yours, skipping any you already have. Nothing of yours is deleted.
+     */
+    suspend fun importSharedTimetable(shared: SharedTimetable, includeCalendar: Boolean = false) {
+        db.withTransaction {
+            db.timetableDao().replaceAll(shared.entries.map { it.toEntity() })
+            shared.courseNames.forEach { (code, name) -> db.courseDao().upsert(CourseEntity(code, name)) }
+            if (includeCalendar) importCalendar(shared)
+        }
+    }
+
+    private suspend fun importCalendar(shared: SharedTimetable) {
+        // sender's type id -> the id used here
+        val saved = db.eventTypeDao().getAll().map { it.toCore() }.toMutableList()
+        val idMap = mutableMapOf<String, String>()
+        shared.eventTypes.forEach { t ->
+            val local = saved.firstOrNull { it.id == t.id }
+                ?: saved.firstOrNull { it.name.equals(t.name, ignoreCase = true) }
+            if (local != null) {
+                idMap[t.id] = local.id
+            } else if (saved.size < MAX_EVENT_TYPES) {
+                val created = t.copy(sortOrder = (saved.maxOfOrNull { it.sortOrder } ?: 0) + 1)
+                db.eventTypeDao().upsert(created.toEntity())
+                saved.add(created)
+                idMap[t.id] = created.id
+            } // no room for another type: its events become notes below
+        }
+
+        db.calendarDao().upsertAll(shared.calendarDays.map { it.toEntity() })
+
+        val have = db.calendarEventDao().getAll().map { Triple(it.date, it.type, it.text) }.toHashSet()
+        val added = shared.events.mapNotNull { e ->
+            val typeId = if (EventType.isBuiltIn(e.type.id)) e.type.id else idMap[e.type.id] ?: EventType.NOTE.id
+            if (!have.add(Triple(e.date.toString(), typeId, e.text))) {
+                null
+            } else {
+                CalendarEventEntity(date = e.date.toString(), type = typeId, text = e.text, source = EventSource.USER.name)
+            }
+        }
+        db.calendarEventDao().insertAll(added)
+    }
+
+    suspend fun loadSampleTimetable() {
+        db.timetableDao().replaceAll(SampleData.entries.map { it.toEntity() })
+    }
+}
