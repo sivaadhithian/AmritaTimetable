@@ -60,6 +60,12 @@ interface ReminderDao {
     @Query("SELECT * FROM reminders ORDER BY id")
     fun observeAll(): Flow<List<ReminderEntity>>
 
+    @Query("SELECT * FROM reminders ORDER BY id")
+    suspend fun getAll(): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE id = :id")
+    suspend fun getById(id: Long): ReminderEntity?
+
     @Query("SELECT * FROM reminders WHERE courseCode = :code ORDER BY id")
     suspend fun forCourse(code: String): List<ReminderEntity>
 
@@ -148,4 +154,23 @@ interface EventTypeDao {
 
     @Query("DELETE FROM event_types WHERE id = :id")
     suspend fun delete(id: String)
+}
+
+@Dao
+interface DayOverrideDao {
+    @Query("SELECT * FROM day_overrides ORDER BY date, startSlot")
+    fun observeAll(): Flow<List<DayOverrideEntity>>
+
+    @Query("SELECT * FROM day_overrides ORDER BY date, startSlot")
+    suspend fun getAll(): List<DayOverrideEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(override: DayOverrideEntity)
+
+    @Query("DELETE FROM day_overrides WHERE date = :date AND startSlot = :startSlot")
+    suspend fun delete(date: String, startSlot: Int)
+
+    /** ISO dates sort like text, so this removes every date before `date`. */
+    @Query("DELETE FROM day_overrides WHERE date < :date")
+    suspend fun deleteBefore(date: String)
 }

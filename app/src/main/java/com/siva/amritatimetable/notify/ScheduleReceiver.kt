@@ -17,6 +17,9 @@ class ScheduleReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.Default).launch {
             try {
                 ScheduleNotifier.refresh(context)
+                // A reboot, update or clock change wipes alarms, so the evening reminder is set again.
+                // (Not on our own class ticks: they must not push a delayed 5 PM reminder to tomorrow.)
+                if (intent.action != ScheduleNotifier.ACTION_TICK) EventReminderNotifier.schedule(context)
             } finally {
                 pending.finish()
             }

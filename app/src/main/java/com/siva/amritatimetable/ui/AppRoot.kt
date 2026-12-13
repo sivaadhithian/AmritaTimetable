@@ -39,6 +39,7 @@ private enum class Tab(val label: String) {
     TODAY("Today"),
     TIMETABLE("Timetable"),
     CALENDAR("Calendar"),
+    EVENTS("Events"),
     SETTINGS("Settings")
 }
 
@@ -48,6 +49,7 @@ fun AmritaTimetableApp() {
     val scope = rememberCoroutineScope()
     val repo = remember { TimetableRepository(AppDatabase.get(context)) }
     var tab by remember { mutableStateOf(Tab.TODAY) }
+    var openEditor by remember { mutableStateOf(false) }
 
     // First launch: ask for the notification permission (Android 13 and newer).
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -66,14 +68,19 @@ fun AmritaTimetableApp() {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = { TabBar(selected = tab, onSelect = { tab = it }) }
+        bottomBar = { TabBar(selected = tab, onSelect = { tab = it; openEditor = false }) }
     ) { innerPadding ->
         when (tab) {
             Tab.TODAY -> TodayScreen(repo, Modifier.padding(innerPadding))
-            Tab.TIMETABLE -> TimetableEditorScreen(repo, Modifier.padding(innerPadding))
+            Tab.TIMETABLE -> TimetableEditorScreen(repo, openInEdit = openEditor, modifier = Modifier.padding(innerPadding))
             Tab.CALENDAR -> CalendarScreen(repo, Modifier.padding(innerPadding))
+            Tab.EVENTS -> EventsScreen(repo, Modifier.padding(innerPadding))
             Tab.SETTINGS -> SettingsScreen(
-                onEditTimetable = { tab = Tab.TIMETABLE },
+                repo = repo,
+                onEditTimetable = {
+                    openEditor = true
+                    tab = Tab.TIMETABLE
+                },
                 modifier = Modifier.padding(innerPadding)
             )
         }
@@ -111,10 +118,11 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit) {
                 ) {
                     Text(
                         text = item.label,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         color = if (isSelected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
             }

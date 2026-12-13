@@ -91,7 +91,12 @@ fun blocksFor(timetable: Timetable, dayOrder: DayOfWeek): List<ClassBlock> {
 }
 
 /** What one box of the day's grid is. */
-enum class SlotKind { CLASS, EMPTY, LUNCH, BREAK }
+enum class SlotKind {
+    CLASS, EMPTY, LUNCH, BREAK,
+
+    /** A class that is cancelled for this one date. It is shown, but it is not a class any more. */
+    CANCELLED
+}
 
 /**
  * One box in the full day grid. title is the course for a class, "-" for a free slot,
@@ -107,7 +112,9 @@ data class DaySlot(
     val courseCode: String? = null,
     val firstOfBlock: Boolean = false,
     /** 1, 2, 3 ... for a slot (lunch is slot 7); null for the break between slots. */
-    val slotNumber: Int? = null
+    val slotNumber: Int? = null,
+    /** "Cancelled" or "Changed" when this class was changed for this one date; otherwise null. */
+    val tag: String? = null
 )
 
 /**
@@ -117,9 +124,23 @@ data class DaySlot(
 fun daySlotsFor(
     timetable: Timetable,
     dayOrder: DayOfWeek,
-    courseNames: Map<String, String> = emptyMap()
+    courseNames: Map<String, String> = emptyMap(),
+    /** The changes for this one date (already picked for it). A cancelled class still shows. */
+    overrides: List<DayOverride> = emptyList()
 ): List<DaySlot> {
-    val blocks = blocksFor(timetable, dayOrder)
+    val blocks = blocksFor(applyOverrides(timetable, dayOrder, overrides), dayOrder)
+
+    // slot number -> the original entry, for the slots whose class was cancelled / changed today
+    val cancelled = mutableMapOf<Int, Entry>()
+    val changed = mutableSetOf<Int>()
+    overrides.forEach { override ->
+        val entry = timetable.entries.firstOrNull {
+            it.dayOrder == dayOrder && it.startSlot == override.startSlot
+        } ?: return@forEach
+        val covered = entry.startSlot until entry.startSlot + entry.spanSlots
+        if (override.kind == OverrideKind.CANCELLED) covered.forEach { cancelled[it] = entry } else changed.addAll(covered)
+    }
+
     val result = mutableListOf<DaySlot>()
     var previousEnd: LocalTime? = null
     for (slot in timetable.slots.sortedBy { it.start }) {
@@ -131,11 +152,19 @@ fun daySlotsFor(
             result.add(DaySlot(SlotKind.LUNCH, "Lunch", slot.start, slot.end, slotNumber = slot.index))
         } else {
             val block = blocks.firstOrNull { it.start <= slot.start && slot.end <= it.end }
+            val cancelledEntry = cancelled[slot.index]
             result.add(
                 if (block != null) {
                     DaySlot(
                         SlotKind.CLASS, blockTitle(block, courseNames), slot.start, slot.end,
-                        block.courseCode, block.start == slot.start, slot.index
+                        block.courseCode, block.start == slot.start, slot.index,
+                        tag = if (slot.index in changed) "Changed" else null
+                    )
+                } else if (cancelledEntry != null) {
+                    val original = ClassBlock(cancelledEntry.courseCode, cancelledEntry.type, slot.start, slot.end)
+                    DaySlot(
+                        SlotKind.CANCELLED, blockTitle(original, courseNames), slot.start, slot.end,
+                        courseCode = cancelledEntry.courseCode, slotNumber = slot.index, tag = "Cancelled"
                     )
                 } else {
                     DaySlot(SlotKind.EMPTY, "-", slot.start, slot.end, slotNumber = slot.index)
@@ -152,13 +181,14 @@ fun findNextClass(
     fromDate: LocalDate,
     timetable: Timetable,
     calendar: Map<LocalDate, CalendarDay>,
-    maxDays: Int = 14
+    maxDays: Int = 14,
+    overrides: List<DayOverride> = emptyList()
 ): UpcomingClass? {
     for (offset in 0 until maxDays) {
         val date = fromDate.plusDays(offset.toLong())
         val type = resolveDayType(date, calendar)
         if (type is DayType.Working) {
-            val first = blocksFor(timetable, type.dayOrder).firstOrNull()
+            val first = blocksFor(timetableOn(date, type, timetable, overrides), type.dayOrder).firstOrNull()
             if (first != null) return UpcomingClass(date, first)
         }
     }
@@ -169,16 +199,17 @@ fun findNextClass(
 fun computeStatus(
     now: LocalDateTime,
     timetable: Timetable,
-    calendar: Map<LocalDate, CalendarDay>
+    calendar: Map<LocalDate, CalendarDay>,
+    overrides: List<DayOverride> = emptyList()
 ): ScheduleStatus {
     val today = now.toLocalDate()
     val time = now.toLocalTime()
     val dayType = resolveDayType(today, calendar)
     val midnight = today.plusDays(1).atStartOfDay()
-    val firstClassOnLaterDay = { findNextClass(today.plusDays(1), timetable, calendar) }
+    val firstClassOnLaterDay = { findNextClass(today.plusDays(1), timetable, calendar, overrides = overrides) }
 
     val todayBlocks =
-        if (dayType is DayType.Working) blocksFor(timetable, dayType.dayOrder) else emptyList()
+        if (dayType is DayType.Working) blocksFor(timetableOn(today, dayType, timetable, overrides), dayType.dayOrder) else emptyList()
 
     if (todayBlocks.isEmpty()) {
         return ScheduleStatus(Phase.NO_CLASSES_TODAY, dayType, null, firstClassOnLaterDay(), midnight)

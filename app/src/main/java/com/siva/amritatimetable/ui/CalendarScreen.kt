@@ -1,6 +1,5 @@
 package com.siva.amritatimetable.ui
 
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,8 +31,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
-import com.siva.amritatimetable.core.AcademicCalendar
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,21 +48,17 @@ import com.siva.amritatimetable.core.CalendarEvent
 import com.siva.amritatimetable.core.DayType
 import com.siva.amritatimetable.core.EventSource
 import com.siva.amritatimetable.core.EventType
-import com.siva.amritatimetable.core.ItemKind
 import com.siva.amritatimetable.core.EVENT_TYPE_PALETTE
 import com.siva.amritatimetable.core.MAX_EVENT_TEXT_LENGTH
 import com.siva.amritatimetable.core.MAX_EVENT_TYPE_NAME_LENGTH
-import com.siva.amritatimetable.core.UpcomingItem
 import com.siva.amritatimetable.core.newEventTypeId
 import com.siva.amritatimetable.core.validateEventTypeName
 import com.siva.amritatimetable.core.buildCalendarDay
 import com.siva.amritatimetable.core.cellEventType
 import com.siva.amritatimetable.core.describeDayType
-import com.siva.amritatimetable.core.describeUpcomingItem
 import com.siva.amritatimetable.core.eventsOn
 import com.siva.amritatimetable.core.monthGrid
 import com.siva.amritatimetable.core.resolveDayType
-import com.siva.amritatimetable.core.upcomingItems
 import com.siva.amritatimetable.core.validateEvent
 import com.siva.amritatimetable.data.TimetableRepository
 import kotlinx.coroutines.launch
@@ -81,7 +74,6 @@ import java.util.Locale
 private val HolidayColor = Color(0xFFFFCDD2)
 private val WeekendColor = Color(0xFFFFEBEE)
 private val OverrideColor = Color(0xFFE0E0E0)
-private val NoteColor = Color(0xFFE0E0E0)
 private val DarkText = Color(0xFF1D1B20)
 private val DayOffText = Color(0xFFB3261E)     // dates with no classes: weekends and holidays
 private val SwapText = Color(0xFF49454F)       // the "MON" on a date that follows Monday's timetable
@@ -89,12 +81,6 @@ private val SaturdayHeader = Color(0xFFE6E1EC)
 
 /** The colour of an event type, as chosen by the student. */
 private fun typeColor(type: EventType): Color = Color(type.colorArgb)
-
-private fun itemColor(item: UpcomingItem): Color = when (item.kind) {
-    ItemKind.HOLIDAY -> HolidayColor
-    ItemKind.TIMETABLE_CHANGE -> OverrideColor
-    ItemKind.EVENT -> item.type?.let { typeColor(it) } ?: NoteColor
-}
 
 private val monthFormat = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)
 private val fullDateFormat = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH)
@@ -122,9 +108,7 @@ fun CalendarScreen(repo: TimetableRepository, modifier: Modifier = Modifier) {
     var selected by remember { mutableStateOf<LocalDate?>(today) }
     var addEventFor by remember { mutableStateOf<LocalDate?>(null) }
     var editDayFor by remember { mutableStateOf<LocalDate?>(null) }
-    var showTypes by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
 
     Column(
         modifier = modifier
@@ -168,16 +152,6 @@ fun CalendarScreen(repo: TimetableRepository, modifier: Modifier = Modifier) {
 
         Legend(types)
 
-        OutlinedButton(onClick = { showTypes = true }) { Text("Event types") }
-
-        // The calendar loads by itself on first launch; this loads it again on demand.
-        OutlinedButton(onClick = {
-            scope.launch {
-                repo.loadAcademicCalendar()
-                Toast.makeText(context, "${AcademicCalendar.NAME} loaded", Toast.LENGTH_SHORT).show()
-            }
-        }) { Text("Load Amrita calendar 2026–27") }
-
         val picked = selected
         if (picked != null) {
             SelectedDayCard(
@@ -188,37 +162,6 @@ fun CalendarScreen(repo: TimetableRepository, modifier: Modifier = Modifier) {
                 onEditDay = { editDayFor = picked },
                 onRemoveEvent = { id -> scope.launch { repo.removeEvent(id) } }
             )
-        }
-
-        val upcoming = upcomingItems(calendar, events, today, 90, yourEventsOnly = true)
-        Text("Your events · next 90 days", style = MaterialTheme.typography.titleMedium)
-        if (upcoming.isEmpty()) {
-            Text(
-                "No events yet. Tap a date, then Add event.",
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-        upcoming.forEach { item ->
-            Card(
-                onClick = {
-                    selected = item.start
-                    month = YearMonth.from(item.start)
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier
-                            .size(12.dp)
-                            .background(itemColor(item), RoundedCornerShape(3.dp))
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(describeUpcomingItem(item))
-                }
-            }
         }
     }
 
@@ -233,15 +176,6 @@ fun CalendarScreen(repo: TimetableRepository, modifier: Modifier = Modifier) {
                 addEventFor = null
             },
             onCreateType = { type -> scope.launch { repo.saveEventType(type) } }
-        )
-    }
-
-    if (showTypes) {
-        ManageTypesDialog(
-            types = types,
-            onSave = { type -> scope.launch { repo.saveEventType(type) } },
-            onDelete = { type -> scope.launch { repo.removeEventType(type.id) } },
-            onDismiss = { showTypes = false }
         )
     }
 
@@ -582,80 +516,6 @@ private fun EventTypeDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
-}
-
-/** All event types: edit the name or colour of any, delete the ones the student made, or add a new one. */
-@Composable
-private fun ManageTypesDialog(
-    types: List<EventType>,
-    onSave: (EventType) -> Unit,
-    onDelete: (EventType) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var editing by remember { mutableStateOf<EventType?>(null) }
-    var creating by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Event types") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                types.forEach { type ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            Modifier
-                                .size(16.dp)
-                                .background(typeColor(type), CircleShape)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(type.name, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { editing = type }) { Text("Edit") }
-                        if (!EventType.isBuiltIn(type.id)) {
-                            TextButton(onClick = { onDelete(type) }) { Text("Delete") }
-                        }
-                    }
-                }
-                Text(
-                    "Deleting a type you made turns its events into notes.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Button(onClick = { creating = true }) { Text("New type") }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done") }
-        }
-    )
-
-    val current = editing
-    if (current != null) {
-        EventTypeDialog(
-            initial = current,
-            types = types,
-            onSave = { name, color ->
-                onSave(current.copy(name = name, colorArgb = color))
-                editing = null
-            },
-            onDismiss = { editing = null }
-        )
-    }
-    if (creating) {
-        EventTypeDialog(
-            initial = null,
-            types = types,
-            onSave = { name, color ->
-                onSave(EventType(newEventTypeId(), name, color))
-                creating = false
-            },
-            onDismiss = { creating = false }
-        )
-    }
 }
 
 @Composable

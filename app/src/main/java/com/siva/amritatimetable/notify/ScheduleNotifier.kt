@@ -19,9 +19,9 @@ import com.siva.amritatimetable.core.computeStatus
 import com.siva.amritatimetable.core.planNotification
 import com.siva.amritatimetable.data.AppDatabase
 import com.siva.amritatimetable.data.toCalendarMap
+import com.siva.amritatimetable.data.toCore
 import com.siva.amritatimetable.data.toCoreEntries
 import com.siva.amritatimetable.widget.TimetableWidget
-import kotlinx.coroutines.flow.first
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -30,6 +30,8 @@ object NotificationSettings {
     private const val PREFS = "settings"
     private const val KEY_ENABLED = "status_notification_enabled"
     private const val KEY_COUNTDOWN = "status_notification_countdown"
+    private const val KEY_EVENT_REMINDER = "event_reminder_enabled"
+    private const val KEY_EVENT_REMINDER_LAST = "event_reminder_last_date"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -48,6 +50,23 @@ object NotificationSettings {
 
     fun setCountdownEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_COUNTDOWN, enabled).apply()
+    }
+
+    /** The "Tomorrow: ..." notification the evening before an event the student added. */
+    fun isEventReminderEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_EVENT_REMINDER, true)
+
+    fun setEventReminderEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_EVENT_REMINDER, enabled).apply()
+    }
+
+    /** The last date the evening reminder was handled, so a late or missed one is not sent twice or lost. */
+    fun lastEventReminderDate(context: Context): java.time.LocalDate? =
+        prefs(context).getString(KEY_EVENT_REMINDER_LAST, null)
+            ?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+
+    fun setLastEventReminderDate(context: Context, date: java.time.LocalDate) {
+        prefs(context).edit().putString(KEY_EVENT_REMINDER_LAST, date.toString()).apply()
     }
 }
 
@@ -79,15 +98,14 @@ object ScheduleNotifier {
         val timetable = Timetable(AmritaSlots.default, db.timetableDao().getEntries().toCoreEntries())
         val calendar = db.calendarDao().getAll().toCalendarMap()
         val names = db.courseDao().getAll().associate { it.code to it.displayName }
-        val reminders = db.reminderDao().observeAll().first().groupBy({ it.courseCode }, { it.text })
+        val overrides = db.dayOverrideDao().getAll().mapNotNull { it.toCore() }
 
         val now = LocalDateTime.now()
-        val status = computeStatus(now, timetable, calendar)
+        val status = computeStatus(now, timetable, calendar, overrides)
         val plan = planNotification(
             status,
             now,
             names,
-            reminders,
             showCountdown = NotificationSettings.isCountdownEnabled(app)
         )
 

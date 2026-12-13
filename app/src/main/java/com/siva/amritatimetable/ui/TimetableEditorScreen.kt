@@ -1,5 +1,6 @@
 package com.siva.amritatimetable.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -67,9 +69,93 @@ private data class EditTarget(
     val existing: Entry?
 )
 
+/**
+ * The Timetable tab. It only shows the week, with a single Edit button. Editing, courses, sharing
+ * and importing all live on the edit page. openInEdit = open straight on the edit page (used by
+ * Settings > Edit timetable).
+ */
 @Composable
-fun TimetableEditorScreen(repo: TimetableRepository, modifier: Modifier = Modifier) {
+fun TimetableEditorScreen(
+    repo: TimetableRepository,
+    openInEdit: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    var editing by remember(openInEdit) { mutableStateOf(openInEdit) }
+    if (editing) {
+        TimetableEditPage(repo = repo, onBack = { editing = false }, modifier = modifier)
+    } else {
+        TimetableViewPage(repo = repo, onEdit = { editing = true }, modifier = modifier)
+    }
+}
+
+@Composable
+private fun TimetableViewPage(repo: TimetableRepository, onEdit: () -> Unit, modifier: Modifier = Modifier) {
+    val timetableFlow = remember { repo.observeTimetable() }
+    val namesFlow = remember { repo.observeCourseNames() }
+    val timetable by timetableFlow.collectAsState(initial = null)
+    val names by namesFlow.collectAsState(initial = emptyMap<String, String>())
+
+    val today = remember { LocalDate.now().dayOfWeek }
+    var day by remember { mutableStateOf(if (today in editableDays) today else DayOfWeek.MONDAY) }
+    val loaded = timetable
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Timetable", style = MaterialTheme.typography.headlineSmall)
+            Button(onClick = onEdit) { Text("Edit") }
+        }
+
+        DayChips(selected = day, onSelect = { day = it })
+
+        if (loaded == null) {
+            Text("Loading…")
+        } else {
+            val rows = daySlotRows(loaded.entries, loaded.slots, day)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rows.forEach { row ->
+                    SlotRowCard(row = row, names = names, emptyTitle = "Free", onClick = null)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayChips(selected: DayOfWeek, onSelect: (DayOfWeek) -> Unit) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        editableDays.forEach { d ->
+            FilterChip(
+                selected = d == selected,
+                onClick = { onSelect(d) },
+                label = { Text(d.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)) }
+            )
+        }
+    }
+}
+
+/** The edit page: change classes, manage courses, share and import. Done goes back to the view. */
+@Composable
+private fun TimetableEditPage(repo: TimetableRepository, onBack: () -> Unit, modifier: Modifier = Modifier) {
     var showCourses by remember { mutableStateOf(false) }
+    BackHandler { if (showCourses) showCourses = false else onBack() }
     if (showCourses) {
         CoursesScreen(repo = repo, onBack = { showCourses = false }, modifier = modifier)
         return
@@ -102,12 +188,13 @@ fun TimetableEditorScreen(repo: TimetableRepository, modifier: Modifier = Modifi
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Timetable", style = MaterialTheme.typography.headlineSmall)
-            OutlinedButton(onClick = { showCourses = true }) { Text("Courses") }
+            Text("Edit timetable", style = MaterialTheme.typography.headlineSmall)
+            Button(onClick = onBack) { Text("Done") }
         }
 
         // Filling a timetable takes a while, so one student can share it and the rest import it.
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { showCourses = true }) { Text("Courses") }
             OutlinedButton(
                 onClick = { scope.launch { shareCode = repo.createShareCode() } },
                 enabled = !loaded?.entries.isNullOrEmpty()
@@ -115,18 +202,7 @@ fun TimetableEditorScreen(repo: TimetableRepository, modifier: Modifier = Modifi
             OutlinedButton(onClick = { showImport = true }) { Text("Import") }
         }
 
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            editableDays.forEach { d ->
-                FilterChip(
-                    selected = d == day,
-                    onClick = { day = d },
-                    label = { Text(d.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)) }
-                )
-            }
-        }
+        DayChips(selected = day, onSelect = { day = it })
 
         if (loaded == null) {
             Text("Loading…")
@@ -203,7 +279,12 @@ fun TimetableEditorScreen(repo: TimetableRepository, modifier: Modifier = Modifi
 }
 
 @Composable
-private fun SlotRowCard(row: SlotRow, names: Map<String, String>, onClick: () -> Unit) {
+private fun SlotRowCard(
+    row: SlotRow,
+    names: Map<String, String>,
+    emptyTitle: String = "Tap to add a class",
+    onClick: (() -> Unit)?
+) {
     val time = "${formatTime(row.start)} – ${formatTime(row.end)}"
 
     if (row.isBreak) {
@@ -222,7 +303,7 @@ private fun SlotRowCard(row: SlotRow, names: Map<String, String>, onClick: () ->
     }
     val entry = row.entry
     val title = if (entry == null) {
-        "Tap to add a class"
+        emptyTitle
     } else {
         blockTitle(ClassBlock(entry.courseCode, entry.type, row.start, row.end), names)
     }
@@ -232,15 +313,23 @@ private fun SlotRowCard(row: SlotRow, names: Map<String, String>, onClick: () ->
         MaterialTheme.colorScheme.primaryContainer
     }
 
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = color)
-    ) {
+    val content: @Composable () -> Unit = {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("$slotLabel · $time", style = MaterialTheme.typography.bodySmall)
             Text(title, style = MaterialTheme.typography.bodyLarge)
         }
+    }
+    if (onClick != null) {
+        Card(
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = color)
+        ) { content() }
+    } else {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = color)
+        ) { content() }
     }
 }
 

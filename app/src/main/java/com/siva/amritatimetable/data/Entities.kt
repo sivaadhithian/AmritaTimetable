@@ -25,12 +25,18 @@ data class CourseEntity(
     val displayName: String
 )
 
-/** A personal note attached to a course. It is shown when that course is the next class. */
+/**
+ * A personal note attached to a course. It is shown under that class in the widget and in the app.
+ * createdOn: ISO date it was added. lastDay: ISO date of the last day it shows (the student picks
+ * it); null means always, until the student removes it.
+ */
 @Entity(tableName = "reminders")
 data class ReminderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val courseCode: String,
-    val text: String
+    val text: String,
+    val createdOn: String = "2000-01-01",
+    val lastDay: String? = null
 )
 
 /**
@@ -67,4 +73,16 @@ data class EventTypeEntity(
     val name: String,
     val colorArgb: Int,
     val sortOrder: Int
+)
+
+/**
+ * A change to one class on one date only: kind is "CANCELLED" or "REPLACED"; courseCode is the course
+ * that takes the place when it is replaced. startSlot is the startSlot of the timetable entry changed.
+ */
+@Entity(tableName = "day_overrides", primaryKeys = ["date", "startSlot"])
+data class DayOverrideEntity(
+    val date: String,
+    val startSlot: Int,
+    val kind: String,
+    val courseCode: String? = null
 )

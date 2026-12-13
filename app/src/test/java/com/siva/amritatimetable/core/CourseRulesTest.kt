@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.DayOfWeek.MONDAY
+import java.time.LocalDate
 
 class CourseRulesTest {
 
@@ -92,6 +93,61 @@ class CourseRulesTest {
     @Test
     fun aDuplicateReminderIsRejected() {
         assertEquals("That reminder already exists", validateReminder("Bring CW note", listOf("bring cw note")))
+    }
+
+    // ---- until which date a reminder repeats -----------------------------------
+
+    private val added = LocalDate.of(2026, 12, 14)
+
+    private fun reminder(lastDay: LocalDate?, text: String = "bring cw note", code: String = "23CSE211") =
+        ReminderItem(1, code, text, added, lastDay)
+
+    @Test
+    fun aReminderShowsFromTheDayItWasAddedThroughItsLastDay() {
+        val r = reminder(added.plusDays(2))
+        assertTrue(r.isActiveOn(added))
+        assertTrue(r.isActiveOn(added.plusDays(2)))
+        assertFalse(r.isActiveOn(added.plusDays(3)))
+    }
+
+    @Test
+    fun aReminderWhoseLastDayIsTheDayItWasAddedShowsOnlyThatDay() {
+        val r = reminder(added)
+        assertTrue(r.isActiveOn(added))
+        assertFalse(r.isActiveOn(added.plusDays(1)))
+    }
+
+    @Test
+    fun anAlwaysReminderNeverEnds() {
+        val r = reminder(null)
+        assertTrue(r.isActiveOn(added))
+        assertTrue(r.isActiveOn(added.plusYears(3)))
+    }
+
+    @Test
+    fun aReminderWithALastDayDoesNotShowBeforeTheDayItWasAdded() {
+        assertFalse(reminder(added.plusDays(3)).isActiveOn(added.minusDays(1)))
+    }
+
+    @Test
+    fun theLastDayMustBeTodayOrLater() {
+        assertNull(validateReminderEnd(null, added))
+        assertNull(validateReminderEnd(added, added))
+        assertNull(validateReminderEnd(added.plusDays(5), added))
+        assertEquals("Pick today or a later date", validateReminderEnd(added.minusDays(1), added))
+    }
+
+    @Test
+    fun remindersOnKeepsOnlyTheOnesRunningOnThatDate() {
+        val items = mapOf(
+            "23CSE211" to listOf(reminder(added, "today only"), reminder(null, "always")),
+            "23MAT216" to listOf(reminder(added, "gone tomorrow", "23MAT216"))
+        )
+        assertEquals(
+            mapOf("23CSE211" to listOf("today only", "always"), "23MAT216" to listOf("gone tomorrow")),
+            remindersOn(added, items)
+        )
+        assertEquals(mapOf("23CSE211" to listOf("always")), remindersOn(added.plusDays(1), items))
     }
 
     // ---- helpers ---------------------------------------------------------------

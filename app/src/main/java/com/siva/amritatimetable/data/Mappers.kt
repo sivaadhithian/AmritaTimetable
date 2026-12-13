@@ -2,10 +2,13 @@ package com.siva.amritatimetable.data
 
 import com.siva.amritatimetable.core.CalendarDay
 import com.siva.amritatimetable.core.CalendarEvent
+import com.siva.amritatimetable.core.DayOverride
+import com.siva.amritatimetable.core.OverrideKind
 import com.siva.amritatimetable.core.Entry
 import com.siva.amritatimetable.core.EntryType
 import com.siva.amritatimetable.core.EventSource
 import com.siva.amritatimetable.core.EventType
+import com.siva.amritatimetable.core.ReminderItem
 import java.time.DayOfWeek
 import java.time.LocalDate
 
@@ -86,3 +89,36 @@ fun CalendarEventEntity.toCore(types: Map<String, EventType> = EventType.default
 
 fun List<CalendarEventEntity>.toCoreEvents(types: Map<String, EventType> = EventType.defaultsById): List<CalendarEvent> =
     mapNotNull { it.toCore(types) }
+
+// ---- reminders ---------------------------------------------------------------
+
+/**
+ * A broken added-date means the reminder is treated as added long ago. A broken end date means
+ * the reminder shows always (better than silently losing it).
+ */
+fun ReminderEntity.toItem() = ReminderItem(
+    id = id,
+    courseCode = courseCode,
+    text = text,
+    createdOn = runCatching { LocalDate.parse(createdOn) }.getOrDefault(LocalDate.of(2000, 1, 1)),
+    lastDay = lastDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+)
+
+// ---- changes for one date -----------------------------------------------------
+
+fun DayOverride.toEntity() = DayOverrideEntity(
+    date = date.toString(),
+    startSlot = startSlot,
+    kind = kind.name,
+    courseCode = courseCode
+)
+
+/** A row with a broken date or an unknown kind is skipped (null). */
+fun DayOverrideEntity.toCore(): DayOverride? = runCatching {
+    DayOverride(
+        date = LocalDate.parse(date),
+        startSlot = startSlot,
+        kind = OverrideKind.valueOf(kind),
+        courseCode = courseCode
+    )
+}.getOrNull()

@@ -42,6 +42,10 @@
         </receiver>
 
         <receiver
+            android:name=".notify.EventReminderReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".widget.TimetableWidgetReceiver"
             android:exported="true"
             android:label="Today's Timetable">

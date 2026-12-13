@@ -24,12 +24,11 @@ class NotificationPlanTest {
     private fun planAt(
         now: LocalDateTime,
         names: Map<String, String> = emptyMap(),
-        reminders: Map<String, List<String>> = emptyMap(),
         calendar: Map<LocalDate, CalendarDay> = noCalendar,
         showCountdown: Boolean = true
     ): NotificationPlan {
         val status = computeStatus(now, SampleData.timetable, calendar)
-        return planNotification(status, now, names, reminders, showCountdown = showCountdown)
+        return planNotification(status, now, names, showCountdown = showCountdown)
     }
 
     @Test
@@ -141,39 +140,12 @@ class NotificationPlanTest {
     }
 
     @Test
-    fun remindersForTheNextClassAreShown() {
-        val reminders = mapOf("23CSE213" to listOf("Bring record book", "Submit assignment"))
-        val content = planAt(at(monday, 11, 0), reminders = reminders).content!!
-        assertEquals("Next: 23CSE213 at 11:35 AM · “Bring record book”, “Submit assignment”", content.text)
-        assertTrue(content.bigText.contains("“Bring record book”, “Submit assignment”"))
-    }
-
-    @Test
-    fun remindersOfTheCurrentClassShowOnlyInTheExpandedView() {
-        val reminders = mapOf("23MAT216" to listOf("bring cw note"))
-        val content = planAt(at(monday, 11, 0), reminders = reminders).content!!
+    fun theNotificationNeverShowsReminders() {
+        val content = planAt(at(monday, 11, 0)).content!!
         assertEquals("Next: 23CSE213 at 11:35 AM", content.text)
-        assertTrue(content.bigText.contains("“bring cw note”"))
-        assertEquals(
-            listOf("Ends at 11:35 AM", "“bring cw note”", "Next: 23CSE213 at 11:35 AM"),
-            content.bigText.lines()
-        )
-    }
-
-    @Test
-    fun remindersOfUnrelatedCoursesAreNotShown() {
-        val reminders = mapOf("23CSE999" to listOf("not today"))
-        val content = planAt(at(monday, 11, 0), reminders = reminders).content!!
-        assertEquals("Next: 23CSE213 at 11:35 AM", content.text)
-        assertFalse(content.bigText.contains("not today"))
-    }
-
-    @Test
-    fun remindersOfTheFirstClassShowWhileWaitingForIt() {
-        val reminders = mapOf("Free Elective 1" to listOf("bring laptop"))
-        val content = planAt(at(monday, 8, 30), reminders = reminders).content!!
-        assertEquals("Starts at 9:40 AM · “bring laptop”", content.text)
-        assertEquals(listOf("Starts at 9:40 AM", "“bring laptop”"), content.bigText.lines())
+        assertEquals(listOf("Ends at 11:35 AM", "Next: 23CSE213 at 11:35 AM"), content.bigText.lines())
+        assertFalse(content.text.contains("“"))
+        assertFalse(content.bigText.contains("“"))
     }
 
     @Test

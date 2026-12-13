@@ -1,16 +1,37 @@
 package com.siva.amritatimetable.core
 
+import java.time.LocalDate
+
 const val MAX_COURSE_CODE_LENGTH = 20
 const val MAX_COURSE_NAME_LENGTH = 15
 const val MAX_REMINDER_LENGTH = 20
 const val MAX_REMINDERS_PER_COURSE = 2
 
-/** A saved reminder. It belongs to a course and repeats every time that class happens. */
+/**
+ * A saved reminder. It belongs to a course and shows every time that class happens, from the day it
+ * was added until `lastDay` (or always when `lastDay` is null).
+ */
 data class ReminderItem(
     val id: Long,
     val courseCode: String,
-    val text: String
-)
+    val text: String,
+    val createdOn: LocalDate = LocalDate.of(2000, 1, 1),
+    val lastDay: LocalDate? = null
+) {
+    fun isActiveOn(date: LocalDate): Boolean {
+        val last = lastDay ?: return true
+        return !date.isBefore(createdOn) && !date.isAfter(last)
+    }
+}
+
+/** The chosen last day must be today or later. A null last day means "always" and is fine. */
+fun validateReminderEnd(lastDay: LocalDate?, today: LocalDate): String? =
+    if (lastDay != null && lastDay.isBefore(today)) "Pick today or a later date" else null
+
+/** course code -> the reminder texts that apply on `date`. Courses with none are left out. */
+fun remindersOn(date: LocalDate, items: Map<String, List<ReminderItem>>): Map<String, List<String>> =
+    items.mapValues { (_, list) -> list.filter { it.isActiveOn(date) }.map { it.text } }
+        .filterValues { it.isNotEmpty() }
 
 /**
  * Checks a course before saving. Returns null when it is fine, otherwise the reason.

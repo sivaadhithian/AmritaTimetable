@@ -38,7 +38,6 @@ fun planNotification(
     status: ScheduleStatus,
     now: LocalDateTime,
     courseNames: Map<String, String> = emptyMap(),
-    reminders: Map<String, List<String>> = emptyMap(),
     showCountdown: Boolean = true,
     startTime: LocalTime = NOTIFICATION_START
 ): NotificationPlan {
@@ -46,7 +45,7 @@ fun planNotification(
 
     return when (status.phase) {
         Phase.IN_CLASS, Phase.BETWEEN_CLASSES ->
-            NotificationPlan(buildContent(status, now, courseNames, reminders, showCountdown), status.nextChange)
+            NotificationPlan(buildContent(status, now, courseNames, showCountdown), status.nextChange)
 
         Phase.BEFORE_FIRST_CLASS -> {
             val firstStart = status.nextChange
@@ -57,7 +56,7 @@ fun planNotification(
             if (now.isBefore(showFrom)) {
                 NotificationPlan(null, showFrom)
             } else {
-                NotificationPlan(buildContent(status, now, courseNames, reminders, showCountdown), firstStart)
+                NotificationPlan(buildContent(status, now, courseNames, showCountdown), firstStart)
             }
         }
 
@@ -72,13 +71,10 @@ fun planNotification(
     }
 }
 
-private fun quoted(texts: List<String>): String = texts.joinToString(", ") { "“$it”" }
-
 private fun buildContent(
     status: ScheduleStatus,
     now: LocalDateTime,
     courseNames: Map<String, String>,
-    reminders: Map<String, List<String>>,
     showCountdown: Boolean
 ): NotificationContent {
     val words = describeStatus(status, now, courseNames)
@@ -90,17 +86,12 @@ private fun buildContent(
         else -> null
     }
 
-    val currentReminders = status.current?.let { reminders[it.courseCode] }.orEmpty()
-    val nextReminders = status.next?.block?.let { reminders[it.courseCode] }.orEmpty()
-
-    val baseLine = words.nextLine ?: fixedDetail ?: ""
-    val shortText = if (nextReminders.isEmpty()) baseLine else "$baseLine · ${quoted(nextReminders)}"
+    // Reminders are not part of the notification; they show in the widget and in the app.
+    val shortText = words.nextLine ?: fixedDetail ?: ""
 
     val bigLines = mutableListOf<String>()
     fixedDetail?.let { bigLines.add(it) }
-    if (status.phase == Phase.IN_CLASS && currentReminders.isNotEmpty()) bigLines.add(quoted(currentReminders))
     words.nextLine?.let { bigLines.add(it) }
-    if (nextReminders.isNotEmpty()) bigLines.add(quoted(nextReminders))
 
     return NotificationContent(
         title = words.title,

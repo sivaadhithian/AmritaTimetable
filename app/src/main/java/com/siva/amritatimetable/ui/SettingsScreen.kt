@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,20 +32,34 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.siva.amritatimetable.data.TimetableRepository
+import com.siva.amritatimetable.notify.EventReminderNotifier
 import com.siva.amritatimetable.notify.NotificationSettings
 import com.siva.amritatimetable.notify.ScheduleNotifier
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun SettingsScreen(onEditTimetable: () -> Unit, modifier: Modifier = Modifier) {
+fun SettingsScreen(
+    repo: TimetableRepository,
+    onEditTimetable: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var statusOn by remember { mutableStateOf(NotificationSettings.isEnabled(context)) }
     var countdownOn by remember { mutableStateOf(NotificationSettings.isCountdownEnabled(context)) }
+    var eventReminderOn by remember { mutableStateOf(NotificationSettings.isEventReminderEnabled(context)) }
+
+    // The share code (null = no dialog) and whether the import dialog is open.
+    var shareCode by remember { mutableStateOf<String?>(null) }
+    var showImport by remember { mutableStateOf(false) }
+    val timetableFlow = remember { repo.observeTimetable() }
+    val timetable by timetableFlow.collectAsState(initial = null)
 
     // Re-check the phone's permissions every couple of seconds, so this screen updates
     // as soon as you come back from the phone's own settings.
@@ -78,10 +93,26 @@ fun SettingsScreen(onEditTimetable: () -> Unit, modifier: Modifier = Modifier) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Timetable", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Change your classes, or your course codes and names.",
+                    "Change your classes, or your course codes and names. Share your timetable with " +
+                        "classmates as a code, or import theirs.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Button(onClick = onEditTimetable) { Text("Edit timetable") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val code = repo.createShareCode()
+                                if (code == null) {
+                                    Toast.makeText(context, "Nothing to share yet", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    shareCode = code
+                                }
+                            }
+                        }
+                    ) { Text("Share code") }
+                    OutlinedButton(onClick = { showImport = true }) { Text("Import code") }
+                }
             }
         }
 
@@ -106,7 +137,7 @@ fun SettingsScreen(onEditTimetable: () -> Unit, modifier: Modifier = Modifier) {
 
                 SettingRow(
                     title = "Show remaining time",
-                    subtitle = "A live countdown to the end of the class, or to the next class during breaks. Turn it off to see times only, like \"Ends at 11:35 AM\".",
+                    subtitle = "A live countdown to the end of the class, or to the next class during breaks.",
                     checked = countdownOn,
                     enabled = statusOn,
                     onChange = { on ->
@@ -116,7 +147,22 @@ fun SettingsScreen(onEditTimetable: () -> Unit, modifier: Modifier = Modifier) {
                     }
                 )
 
-                if (statusOn && !allowed) {
+                SettingRow(
+                    title = "Remind me about my events",
+                    subtitle = "At about 5 PM the day before, a notification Only events you added yourself.",
+                    checked = eventReminderOn,
+                    enabled = true,
+                    onChange = { on ->
+                        eventReminderOn = on
+                        NotificationSettings.setEventReminderEnabled(context, on)
+                        EventReminderNotifier.schedule(context)
+                        if (on && !allowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                )
+
+                if ((statusOn || eventReminderOn) && !allowed) {
                     Text(
                         "Notifications are turned off for this app, so nothing can be shown.",
                         color = MaterialTheme.colorScheme.error
@@ -130,8 +176,8 @@ fun SettingsScreen(onEditTimetable: () -> Unit, modifier: Modifier = Modifier) {
                     }
                 }
 
-                if (statusOn && !exact) {
-                    Text("Updates may arrive a minute or two late. Allow exact alarms to get them on time.")
+                if ((statusOn || eventReminderOn) && !exact) {
+                    Text("Updates and reminders may arrive a minute or two late. Allow exact alarms to get them on time.")
                     OutlinedButton(onClick = {
                         val intent = Intent(
                             Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
@@ -144,6 +190,22 @@ fun SettingsScreen(onEditTimetable: () -> Unit, modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+
+    shareCode?.let { code -> ShareTimetableDialog(code = code, onDismiss = { shareCode = null }) }
+
+    if (showImport) {
+        ImportTimetableDialog(
+            currentClasses = timetable?.entries?.size ?: 0,
+            onDismiss = { showImport = false },
+            onImport = { shared, withCalendar ->
+                scope.launch {
+                    repo.importSharedTimetable(shared, withCalendar)
+                    Toast.makeText(context, "Timetable imported", Toast.LENGTH_SHORT).show()
+                }
+                showImport = false
+            }
+        )
     }
 }
 

@@ -4,6 +4,7 @@ import android.app.Application
 import com.siva.amritatimetable.core.AcademicCalendar
 import com.siva.amritatimetable.data.AppDatabase
 import com.siva.amritatimetable.data.TimetableRepository
+import com.siva.amritatimetable.notify.EventReminderNotifier
 import com.siva.amritatimetable.notify.ScheduleNotifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,8 +13,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
- * Lives as long as the app process. Whenever the timetable, calendar, course names or reminders
- * change (and once at start-up), the notification and its alarm are refreshed.
+ * Lives as long as the app process. Whenever the timetable, calendar, course names or
+ * a class changed for one day (and once at start-up), the notification and its alarm are refreshed.
  */
 class AmritaApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -31,12 +32,21 @@ class AmritaApp : Application() {
             }
         }
 
+        // Reminders whose repeat time is over are deleted.
+        appScope.launch { repo.purgeExpiredReminders() }
+
+        // Changes made for a single date that is already over are deleted.
+        appScope.launch { repo.purgeOldDayOverrides() }
+
+        // The "Tomorrow: ..." notification for the student's own events (about 5 PM).
+        EventReminderNotifier.schedule(this)
+
         appScope.launch {
             combine(
                 repo.observeTimetable(),
                 repo.observeCalendar(),
                 repo.observeCourseNames(),
-                repo.observeReminders()
+                repo.observeDayOverrides()
             ) { _, _, _, _ -> }
                 .collect { ScheduleNotifier.refresh(this@AmritaApp) }
         }

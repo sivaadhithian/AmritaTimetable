@@ -41,7 +41,9 @@ fun buildWidgetDay(
     timetable: Timetable,
     calendar: Map<LocalDate, CalendarDay>,
     courseNames: Map<String, String>,
-    reminders: Map<String, List<String>>
+    reminders: Map<String, List<String>>,
+    /** Changes for single dates (all dates; the ones of `date` are used). */
+    overrides: List<DayOverride> = emptyList()
 ): WidgetDay {
     val isToday = date == now.toLocalDate()
     val label = date.format(widgetDateFormat)
@@ -54,7 +56,7 @@ fun buildWidgetDay(
         is DayType.Holiday -> WidgetDay(label, isToday, null, describeDayType(type, date), emptyList())
         is DayType.Weekend -> WidgetDay(label, isToday, null, describeDayType(type, date), emptyList())
         is DayType.Working -> {
-            val slots = daySlotsFor(timetable, type.dayOrder, courseNames)
+            val slots = daySlotsFor(timetable, type.dayOrder, courseNames, overridesOn(date, overrides))
             val note = if (type.dayOrder != date.dayOfWeek) describeDayType(type, date) else null
             if (slots.isEmpty()) {
                 WidgetDay(label, isToday, note, "No classes scheduled", emptyList())
@@ -63,7 +65,7 @@ fun buildWidgetDay(
                 val time = now.toLocalTime()
                 val rows = slots.map { slot ->
                     WidgetRow(
-                        title = slot.title,
+                        title = if (slot.tag != null) "${slot.title} · ${slot.tag}" else slot.title,
                         timeText = "${formatTime(slot.start)} – ${formatTime(slot.end)}",
                         isCurrent = isToday && time >= slot.start && time < slot.end,
                         reminders = if (slot.firstOfBlock) {

@@ -15,9 +15,10 @@ import com.siva.amritatimetable.core.EventType
         ReminderEntity::class,
         CalendarDayEntity::class,
         CalendarEventEntity::class,
-        EventTypeEntity::class
+        EventTypeEntity::class,
+        DayOverrideEntity::class
     ],
-    version = 3,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun calendarDao(): CalendarDao
     abstract fun calendarEventDao(): CalendarEventDao
     abstract fun eventTypeDao(): EventTypeDao
+    abstract fun dayOverrideDao(): DayOverrideDao
 
     companion object {
         @Volatile
@@ -80,6 +82,69 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Version 3 -> 4: a reminder now knows when it was added and for how many days it repeats.
+         * Reminders saved before keep showing always (repeatDays = NULL), as they did before.
+         */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `reminders_new` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`courseCode` TEXT NOT NULL, " +
+                        "`text` TEXT NOT NULL, " +
+                        "`createdOn` TEXT NOT NULL, " +
+                        "`repeatDays` INTEGER)"
+                )
+                db.execSQL(
+                    "INSERT INTO reminders_new (id, courseCode, text, createdOn, repeatDays) " +
+                        "SELECT id, courseCode, text, '2000-01-01', NULL FROM reminders"
+                )
+                db.execSQL("DROP TABLE reminders")
+                db.execSQL("ALTER TABLE reminders_new RENAME TO reminders")
+            }
+        }
+
+        /**
+         * Version 4 -> 5: a reminder now stores the date it ends (lastDay) instead of a number of
+         * days. A reminder that lasted N days from its day of adding ends on that date + N - 1.
+         */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `reminders_new` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`courseCode` TEXT NOT NULL, " +
+                        "`text` TEXT NOT NULL, " +
+                        "`createdOn` TEXT NOT NULL, " +
+                        "`lastDay` TEXT)"
+                )
+                db.execSQL(
+                    "INSERT INTO reminders_new (id, courseCode, text, createdOn, lastDay) " +
+                        "SELECT id, courseCode, text, createdOn, " +
+                        "CASE WHEN repeatDays IS NULL THEN NULL " +
+                        "ELSE date(createdOn, '+' || (repeatDays - 1) || ' days') END " +
+                        "FROM reminders"
+                )
+                db.execSQL("DROP TABLE reminders")
+                db.execSQL("ALTER TABLE reminders_new RENAME TO reminders")
+            }
+        }
+
+        /** Version 5 -> 6: adds the table for a class changed on one date only. */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `day_overrides` (" +
+                        "`date` TEXT NOT NULL, " +
+                        "`startSlot` INTEGER NOT NULL, " +
+                        "`kind` TEXT NOT NULL, " +
+                        "`courseCode` TEXT, " +
+                        "PRIMARY KEY(`date`, `startSlot`))"
+                )
+            }
+        }
+
         /** One shared database for the whole app. */
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
@@ -88,7 +153,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "amrita_timetable.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .addCallback(object : RoomDatabase.Callback() {
                         // A brand-new database starts with the built-in types.
                         override fun onCreate(db: SupportSQLiteDatabase) {

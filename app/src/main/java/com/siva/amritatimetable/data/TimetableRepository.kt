@@ -4,6 +4,8 @@ import com.siva.amritatimetable.core.AcademicCalendar
 import com.siva.amritatimetable.core.AmritaSlots
 import com.siva.amritatimetable.core.CalendarDay
 import com.siva.amritatimetable.core.CalendarEvent
+import com.siva.amritatimetable.core.DayOverride
+import com.siva.amritatimetable.core.OverrideKind
 import com.siva.amritatimetable.core.EventSource
 import com.siva.amritatimetable.core.EventType
 import com.siva.amritatimetable.core.Entry
@@ -17,6 +19,7 @@ import com.siva.amritatimetable.core.MAX_EVENT_TYPES
 import com.siva.amritatimetable.core.validateEvent
 import com.siva.amritatimetable.core.validateEventTypeName
 import com.siva.amritatimetable.core.validateReminder
+import com.siva.amritatimetable.core.validateReminderEnd
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -51,25 +54,106 @@ class TimetableRepository(private val db: AppDatabase) {
     fun observeCourseNames(): Flow<Map<String, String>> =
         db.courseDao().observeAll().map { rows -> rows.associate { it.code to it.displayName } }
 
-    /** course code -> reminder texts (used by the notification) */
-    fun observeReminders(): Flow<Map<String, List<String>>> =
-        db.reminderDao().observeAll().map { rows -> rows.groupBy({ it.courseCode }, { it.text }) }
-
-    /** course code -> reminders with their ids (used by the screens, so one can be removed) */
+    /**
+     * course code -> every saved reminder, with its id and how long it repeats. Reminders whose time
+     * is over may still be in the list until they are cleaned up, so callers pick the ones that
+     * apply to a date with `isActiveOn` / `remindersOn`.
+     */
     fun observeReminderItems(): Flow<Map<String, List<ReminderItem>>> =
         db.reminderDao().observeAll().map { rows ->
-            rows.groupBy({ it.courseCode }, { ReminderItem(it.id, it.courseCode, it.text) })
+            rows.map { it.toItem() }.groupBy { it.courseCode }
         }
+
+    // ---- a class changed for one date ----------------------------------------
+
+    fun observeDayOverrides(): Flow<List<DayOverride>> =
+        db.dayOverrideDao().observeAll().map { rows -> rows.mapNotNull { it.toCore() } }
+
+    /** Cancels the class whose entry starts at `startSlot` on `date` only. */
+    suspend fun cancelClassOn(date: LocalDate, startSlot: Int) {
+        db.dayOverrideDao().upsert(DayOverride(date, startSlot, OverrideKind.CANCELLED).toEntity())
+    }
+
+    /** Puts `courseCode` in the place of that class on `date` only. */
+    suspend fun replaceClassOn(date: LocalDate, startSlot: Int, courseCode: String) {
+        db.dayOverrideDao().upsert(DayOverride(date, startSlot, OverrideKind.REPLACED, courseCode).toEntity())
+    }
+
+    /** Goes back to the normal timetable for that class on that date. */
+    suspend fun restoreClassOn(date: LocalDate, startSlot: Int) {
+        db.dayOverrideDao().delete(date.toString(), startSlot)
+    }
+
+    /** Changes for dates that are over are no use any more. */
+    suspend fun purgeOldDayOverrides(today: LocalDate = LocalDate.now()) {
+        db.dayOverrideDao().deleteBefore(today.toString())
+    }
 
     // ---- reminders -----------------------------------------------------------
 
-    /** Returns null when saved, otherwise the reason it was refused. */
-    suspend fun addReminder(courseCode: String, text: String): String? {
-        val existing = db.reminderDao().forCourse(courseCode).map { it.text }
-        val problem = validateReminder(text, existing)
+    /**
+     * Saves a reminder that shows until `lastDay` (null = always). Reminders of this course whose
+     * time is already over are cleaned up first, so they never use up the two places.
+     * Returns null when saved, otherwise the reason it was refused.
+     */
+    suspend fun addReminder(
+        courseCode: String,
+        text: String,
+        lastDay: LocalDate? = null,
+        today: LocalDate = LocalDate.now()
+    ): String? {
+        val (live, over) = db.reminderDao().forCourse(courseCode).partition { it.toItem().isActiveOn(today) }
+        val problem = validateReminder(text, live.map { it.text }) ?: validateReminderEnd(lastDay, today)
         if (problem != null) return problem
-        db.reminderDao().insert(ReminderEntity(courseCode = courseCode, text = text.trim()))
+        over.forEach { db.reminderDao().deleteById(it.id) }
+        db.reminderDao().insert(
+            ReminderEntity(
+                courseCode = courseCode,
+                text = text.trim(),
+                createdOn = today.toString(),
+                lastDay = lastDay?.toString()
+            )
+        )
         return null
+    }
+
+    /**
+     * Changes the text and the last day of a reminder (null = always). The reminder keeps its place,
+     * so editing never counts against the two a class may have. Returns null when saved, otherwise
+     * the reason it was refused.
+     */
+    suspend fun updateReminder(
+        id: Long,
+        text: String,
+        lastDay: LocalDate?,
+        today: LocalDate = LocalDate.now()
+    ): String? {
+        val row = db.reminderDao().getById(id) ?: return "This reminder no longer exists"
+        val others = db.reminderDao().forCourse(row.courseCode)
+            .filter { it.id != id && it.toItem().isActiveOn(today) }
+            .map { it.text }
+        val problem = validateReminder(text, others) ?: validateReminderEnd(lastDay, today)
+        if (problem != null) return problem
+        db.reminderDao().update(row.copy(text = text.trim(), lastDay = lastDay?.toString()))
+        return null
+    }
+
+    /**
+     * Makes a reminder last until `newLastDay` (null = always). It can only be made longer: a date
+     * that is not after the current last day is ignored, and an "always" reminder is left as it is.
+     */
+    suspend fun extendReminder(id: Long, newLastDay: LocalDate?) {
+        val row = db.reminderDao().getById(id) ?: return
+        val current = row.toItem().lastDay ?: return
+        if (newLastDay != null && !newLastDay.isAfter(current)) return
+        db.reminderDao().update(row.copy(lastDay = newLastDay?.toString()))
+    }
+
+    /** Deletes every reminder whose repeat time is over. */
+    suspend fun purgeExpiredReminders(today: LocalDate = LocalDate.now()) {
+        db.reminderDao().getAll()
+            .filterNot { it.toItem().isActiveOn(today) }
+            .forEach { db.reminderDao().deleteById(it.id) }
     }
 
     suspend fun removeReminder(id: Long) {

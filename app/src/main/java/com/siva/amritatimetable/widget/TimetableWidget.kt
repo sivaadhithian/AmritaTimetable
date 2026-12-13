@@ -61,6 +61,9 @@ import com.siva.amritatimetable.core.CalendarEvent
 import com.siva.amritatimetable.core.CellShade
 import com.siva.amritatimetable.core.EventType
 import com.siva.amritatimetable.core.ItemKind
+import com.siva.amritatimetable.core.DayOverride
+import com.siva.amritatimetable.core.ReminderItem
+import com.siva.amritatimetable.core.remindersOn
 import com.siva.amritatimetable.core.WidgetCell
 import com.siva.amritatimetable.core.SlotKind
 import com.siva.amritatimetable.core.Timetable
@@ -127,8 +130,9 @@ private const val OPEN_DAY_LIMIT = 60
 private const val FRAME_DP = 24 + 40 + 6 + 6   // padding + tab bar + gaps
 private const val DATE_HEADER_DP = 40
 private const val NOTE_DP = 16
-private const val CLASS_ROW_DP = 40
-private const val REMINDER_DP = 38
+private const val CLASS_ROW_DP = 52   // two lines: the name, then its time
+private const val SIDE_DP = 22        // width reserved on each side of the centred class name
+private const val REMINDER_DP = 12   // one very small line under the class name
 private const val EVENTS_TITLE_DP = 34
 private const val EVENT_ROW_DP = 58
 
@@ -184,8 +188,9 @@ private class Loaded(
     val timetable: Timetable,
     val calendar: Map<LocalDate, CalendarDay>,
     val names: Map<String, String>,
-    val reminders: Map<String, List<String>>,
-    val events: List<CalendarEvent>
+    val reminders: Map<String, List<ReminderItem>>,
+    val events: List<CalendarEvent>,
+    val overrides: List<DayOverride>
 )
 
 /**
@@ -199,8 +204,9 @@ class TimetableWidget : GlanceAppWidget() {
         val timetableFlow = repo.observeTimetable()
         val calendarFlow = repo.observeCalendar()
         val namesFlow = repo.observeCourseNames()
-        val remindersFlow = repo.observeReminders()
+        val remindersFlow = repo.observeReminderItems()
         val eventsFlow = repo.observeEvents()
+        val overridesFlow = repo.observeDayOverrides()
 
         // Load once up front (all five at the same time) so the first frame is never blank.
         val first = coroutineScope {
@@ -209,13 +215,15 @@ class TimetableWidget : GlanceAppWidget() {
             val n = async { namesFlow.first() }
             val r = async { remindersFlow.first() }
             val e = async { eventsFlow.first() }
-            Loaded(t.await(), c.await(), n.await(), r.await(), e.await())
+            val o = async { overridesFlow.first() }
+            Loaded(t.await(), c.await(), n.await(), r.await(), e.await(), o.await())
         }
         val firstTimetable = first.timetable
         val firstCalendar = first.calendar
         val firstNames = first.names
         val firstReminders = first.reminders
         val firstEvents = first.events
+        val firstOverrides = first.overrides
 
         // The intent that opens the app when the arrow in the top corner is tapped.
         val openApp = Intent(context, MainActivity::class.java)
@@ -229,6 +237,7 @@ class TimetableWidget : GlanceAppWidget() {
             val names by namesFlow.collectAsState(firstNames)
             val reminders by remindersFlow.collectAsState(firstReminders)
             val events by eventsFlow.collectAsState(firstEvents)
+            val overrides by overridesFlow.collectAsState(firstOverrides)
             val state = currentState<Preferences>()
             val height = widgetHeightDp(context, id)
 
@@ -243,7 +252,7 @@ class TimetableWidget : GlanceAppWidget() {
                         WidgetTab.TIMETABLE -> {
                             val date = resolveWidgetDate(state.widgetNav(), today)
                             TimetableContent(
-                                buildWidgetDay(date, now, timetable, calendar, names, reminders),
+                                buildWidgetDay(date, now, timetable, calendar, names, remindersOn(date, reminders), overrides),
                                 height
                             )
                         }
@@ -488,7 +497,7 @@ private fun TimetableContent(day: WidgetDay, heightDp: Float) {
     } else {
         // A plain column redraws instantly; the scrolling list is only used when the classes
         // would not fit in the widget.
-        val needed = day.rows.sumOf { CLASS_ROW_DP + it.reminders.size * REMINDER_DP }
+        val needed = day.rows.sumOf { CLASS_ROW_DP + (if (it.reminders.isEmpty()) 0 else REMINDER_DP) }
         val room = heightDp - FRAME_DP - DATE_HEADER_DP - (if (day.note != null) NOTE_DP else 0)
         if (needed <= room) {
             Column(modifier = GlanceModifier.fillMaxWidth()) {
@@ -519,47 +528,59 @@ private fun ClassItem(row: WidgetRow) {
     val background = when {
         row.isCurrent -> CurrentColor
         row.kind == SlotKind.LUNCH || row.kind == SlotKind.BREAK -> BreakColor
-        row.kind == SlotKind.EMPTY -> EmptyColor
+        row.kind == SlotKind.EMPTY || row.kind == SlotKind.CANCELLED -> EmptyColor
         else -> RowColor
     }
-    val titleColor = if (row.kind == SlotKind.EMPTY) SubtleColor else TextColor
+    val titleColor = if (row.kind == SlotKind.EMPTY || row.kind == SlotKind.CANCELLED) SubtleColor else TextColor
     Column(modifier = GlanceModifier.fillMaxWidth().padding(bottom = 4.dp)) {
-        Row(
+        Column(
             modifier = GlanceModifier
                 .fillMaxWidth()
                 .background(background)
                 .cornerRadius(14.dp)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 10.dp, vertical = 5.dp)
         ) {
-            // Always drawn (empty for the break) so every box is built the same way.
-            Text(
-                text = row.slotNumber,
-                modifier = GlanceModifier.width(22.dp),
-                maxLines = 1,
-                style = TextStyle(color = SubtleColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            )
-            Text(
-                text = if (row.isCurrent) "▶  ${row.title}" else row.title,
-                modifier = GlanceModifier.defaultWeight(),
-                maxLines = 1,
-                style = TextStyle(color = titleColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            )
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // The slot number on the left and an equally wide spacer on the right keep the
+                // class name exactly in the middle. The name gets the whole width in between,
+                // so at least 10 characters of it always fit, even in a narrow widget.
+                Text(
+                    text = row.slotNumber,
+                    modifier = GlanceModifier.width(SIDE_DP.dp),
+                    maxLines = 1,
+                    style = TextStyle(color = SubtleColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    text = if (row.isCurrent) "▶ ${row.title}" else row.title,
+                    modifier = GlanceModifier.defaultWeight(),
+                    maxLines = 1,
+                    style = TextStyle(
+                        color = titleColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center
+                    )
+                )
+                Spacer(modifier = GlanceModifier.width(SIDE_DP.dp))
+            }
+            // The reminders are one very small line between the name and the time, not a box of their own.
+            if (row.reminders.isNotEmpty()) {
+                Text(
+                    text = row.reminders.joinToString(" · "),
+                    modifier = GlanceModifier.fillMaxWidth(),
+                    maxLines = 1,
+                    style = TextStyle(color = SubtleColor, fontSize = 9.sp, textAlign = TextAlign.Center)
+                )
+            }
+            // The time sits under the name, also centred, so it no longer takes width from it.
             Text(
                 text = row.timeText,
-                style = TextStyle(color = SubtleColor, fontSize = 12.sp)
-            )
-        }
-        row.reminders.forEach { reminder ->
-            Text(
-                text = reminder,
-                modifier = GlanceModifier
-                    .fillMaxWidth()
-                    .padding(top = 3.dp)
-                    .background(ReminderColor)
-                    .cornerRadius(10.dp)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                style = TextStyle(color = TextColor, fontSize = 13.sp)
+                modifier = GlanceModifier.fillMaxWidth(),
+                maxLines = 1,
+                style = TextStyle(color = SubtleColor, fontSize = 11.sp, textAlign = TextAlign.Center)
             )
         }
     }
