@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Frosted-glass card for the home-screen widget: translucent white with a soft lavender tint
+     and a thin bright edge, so the wallpaper shows through. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:endColor="#80E9E2FF"
+        android:startColor="#B8FFFFFF"
+        android:type="linear" />
+    <corners android:radius="28dp" />
+    <stroke
+        android:width="1dp"
+        android:color="#A6FFFFFF" />
+</shape>
